@@ -1,0 +1,15 @@
+# Virtual environment
+venv/
+
+# Environment variables / secrets
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# Knowledge base / generated files
+data/knowledge_base.pkl
