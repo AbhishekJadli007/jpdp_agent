@@ -4,3 +4,6 @@ pypdf
 numpy
 python-dotenv
 streamlit
+streamlit-mic-recorder
+reportlab
+twilio

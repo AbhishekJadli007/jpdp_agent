@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from agents import ask_next_question, extract_text_from_file
-from manager import handle_case
+from manager2 import handle_case_v2
 from form_schema import FORM_FIELDS
 
 # ── Groq client for Whisper transcription ───────────────────────────────────
@@ -116,6 +116,148 @@ def render_form(form):
         table_html += "</table>"
         st.markdown(table_html, unsafe_allow_html=True)
         st.markdown("")  # small spacer between sections
+
+
+def render_notification_status(result):
+    """Tab 3 — show delivery status for the official dispatch (v2) result.
+
+    Also stays backward-compatible with the old notifier.py (v1) shape.
+    """
+    st.markdown("### 📬 Automated Notifications")
+
+    notif = result.get("notifications")
+
+    # ── PDF download ────────────────────────────────────────────────────────
+    pdf_bytes = result.get("pdf_bytes")
+    if pdf_bytes:
+        st.success("✅ PDF report generated successfully.")
+        st.download_button(
+            label="⬇️ Download Full PDF Report",
+            data=pdf_bytes,
+            file_name=f"JPDP_Report_{__import__('datetime').datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+        )
+    else:
+        st.warning("⚠️ PDF could not be generated.")
+
+    st.markdown("---")
+
+    if notif is None:
+        st.info("Notifications were not dispatched for this case.")
+        return
+
+    if notif.get("error"):
+        st.error(f"Notification system error: {notif['error']}")
+        return
+
+    # Reference ID shared across all official notifications
+    if notif.get("ref_id"):
+        st.markdown(f"**Reference ID:** `{notif['ref_id']}`")
+
+    # ── v2 official dispatch shape ───────────────────────────────────────────
+    if "email_jpdp" in notif:
+        # Email → JPDP office
+        st.markdown("#### 📧 Email → JPDP Official Office")
+        ej = notif.get("email_jpdp", {})
+        if not ej.get("attempted"):
+            st.info("JPDP email not attempted.")
+        elif ej.get("success"):
+            st.success(f"✅ Report emailed to JPDP at **{ej.get('to')}**")
+        else:
+            err = ej.get("error", "Unknown error")
+            st.error(f"❌ JPDP email failed: {err}")
+            _smtp_help(err)
+            if "JPDP_OFFICIAL_EMAIL" in err:
+                st.caption("💡 Add `JPDP_OFFICIAL_EMAIL=...` to your `.env` (the receiver address).")
+
+        # Email → Police (optional)
+        ep = notif.get("email_police", {})
+        if ep.get("attempted"):
+            st.markdown("#### 🚔 Email → Police (CCID / PDRM)")
+            if ep.get("success"):
+                st.success(f"✅ Copy forwarded to police at **{ep.get('to')}**")
+            else:
+                err = ep.get("error", "Unknown error")
+                st.error(f"❌ Police email failed: {err}")
+                _smtp_help(err)
+        else:
+            st.caption("🚔 Police email skipped (set `POLICE_OFFICIAL_EMAIL` in `.env` to enable).")
+
+        # WhatsApp → Victim
+        st.markdown("#### 💬 WhatsApp → Victim (confirmation receipt)")
+        wa = notif.get("whatsapp_victim", {})
+        if not wa.get("attempted"):
+            st.info("No phone number found in the complaint — WhatsApp receipt not sent.")
+        elif wa.get("success"):
+            st.success(f"✅ Confirmation receipt sent to **{wa.get('to')}**")
+        else:
+            err = wa.get("error", "Unknown error")
+            st.error(f"❌ WhatsApp receipt failed: {err}")
+            _whatsapp_help(err)
+
+    # ── v1 legacy shape (notifier.py) ────────────────────────────────────────
+    else:
+        st.markdown("#### 📧 Email")
+        email = notif.get("email", {})
+        if not email.get("attempted"):
+            st.info("No email address found in the form — email not sent.")
+        elif email.get("success"):
+            st.success(f"✅ Email sent to **{email.get('to')}**")
+        else:
+            err = email.get("error", "Unknown error")
+            st.error(f"❌ Email failed: {err}")
+            _smtp_help(err)
+
+        st.markdown("#### 💬 WhatsApp")
+        wa = notif.get("whatsapp", {})
+        if not wa.get("attempted"):
+            st.info("No phone number found in the form — WhatsApp not sent.")
+        elif wa.get("success"):
+            st.success(f"✅ WhatsApp message sent to **{wa.get('to')}**")
+        else:
+            err = wa.get("error", "Unknown error")
+            st.error(f"❌ WhatsApp failed: {err}")
+            _whatsapp_help(err)
+
+    # ── Config hint ──────────────────────────────────────────────────────────
+    with st.expander("⚙️ Notification configuration help"):
+        st.markdown("""
+**Required `.env` variables:**
+
+| Variable | Example | Notes |
+|---|---|---|
+| `JPDP_OFFICIAL_EMAIL` | `youraddress@gmail.com` | **Receiver** of the report PDF (test gmail→gmail) |
+| `POLICE_OFFICIAL_EMAIL` | `ccid@example.com` | Optional — omit to skip the police copy |
+| `SMTP_HOST` | `smtp.gmail.com` | Gmail SMTP server |
+| `SMTP_PORT` | `465` | Use 465 for SSL |
+| `SMTP_USER` | `yourapp@gmail.com` | **Sender** email address |
+| `SMTP_PASSWORD` | `abcd efgh ijkl mnop` | **App Password** — not your Gmail login |
+| `TWILIO_ACCOUNT_SID` | `ACxxxxxxxx...` | From Twilio Console |
+| `TWILIO_AUTH_TOKEN` | `xxxxxxxx...` | From Twilio Console |
+| `TWILIO_WHATSAPP_FROM` | `whatsapp:+14155238886` | Twilio sandbox number |
+| `TWILIO_WHATSAPP_TO` | `+91XXXXXXXXXX` | Optional test fallback if no phone is in the complaint |
+
+**Gmail setup:**  Google Account → Security → 2-Step Verification → App Passwords.  
+**Twilio WhatsApp:**  Use the sandbox at [twilio.com/whatsapp](https://www.twilio.com/whatsapp).  
+The victim's WhatsApp number must join the sandbox first (send `join <your-sandbox-word>` to the Twilio number).
+""")
+
+
+def _smtp_help(err: str):
+    if "credentials" in err.lower() or "not configured" in err.lower():
+        st.caption("💡 Set `SMTP_USER` and `SMTP_PASSWORD` (Gmail App Password) in your `.env` file.")
+    elif "535" in err or "authentication" in err.lower():
+        st.caption("💡 Gmail rejected the password. Make sure you're using an **App Password**, not your login password.")
+
+
+def _whatsapp_help(err: str):
+    if "twilio" in err.lower() or "not installed" in err.lower():
+        st.caption("💡 Run `pip install twilio` and add Twilio credentials to `.env`.")
+    elif "not configured" in err.lower():
+        st.caption("💡 Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_WHATSAPP_FROM` in `.env`.")
+    elif "21608" in err:
+        st.caption("💡 The recipient must first join your Twilio WhatsApp sandbox by sending the join keyword.")
 
 
 def render_classification(text):
@@ -240,7 +382,7 @@ if process_message:
             )
             with st.spinner("Filling the form and checking the law..."):
                 try:
-                    st.session_state.report = handle_case(transcript)
+                    st.session_state.report = handle_case_v2(transcript)
                 except Exception as e:
                     st.error(f"⚠️ Error generating report: {e}")
                     st.stop()
@@ -278,8 +420,14 @@ if st.session_state.report is not None:
 > **dbnpdp@pdp.gov.my** | **03-8911 5000**
 """)
     else:
-        tab1, tab2 = st.tabs(["📄 Data Breach Form", "⚖️ PDPA Classification"])
+        tab1, tab2, tab3 = st.tabs([
+            "📄 Data Breach Form",
+            "⚖️ PDPA Classification",
+            "📬 Notification Status",
+        ])
         with tab1:
             render_form(result["form"])
         with tab2:
             render_classification(result["classification"])
+        with tab3:
+            render_notification_status(result)
